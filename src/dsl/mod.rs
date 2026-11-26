@@ -126,9 +126,8 @@ mod key_tests {
             ("A", "B"),
             ("a1-b2_c3", "x_y-z"),
         ] {
-            JobKey::validated(g, n, "<test>").unwrap_or_else(|e| {
-                panic!("expected '{g}' / '{n}' to validate, got: {e}")
-            });
+            JobKey::validated(g, n, "<test>")
+                .unwrap_or_else(|e| panic!("expected '{g}' / '{n}' to validate, got: {e}"));
         }
     }
 
@@ -168,8 +167,7 @@ mod key_tests {
         ] {
             let err = JobKey::validated("g", bad, "<test>").unwrap_err();
             assert!(
-                err.to_string().contains("name")
-                    || err.to_string().contains("empty"),
+                err.to_string().contains("name") || err.to_string().contains("empty"),
                 "bad name '{bad}' should be rejected, got: {err}"
             );
         }

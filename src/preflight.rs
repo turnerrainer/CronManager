@@ -229,7 +229,9 @@ fn check_leaf(path: &str, s: &str, reg: &Registry, env_mode: EnvMode, out: &mut 
     for (rule_name, &min_bits) in &reg.min_entropy_bits_by_field {
         let matches_rule = rule_name
             .strip_prefix("any_field_named_*_")
-            .map(|want_suffix| suffix == want_suffix || suffix.ends_with(&format!("_{want_suffix}")))
+            .map(|want_suffix| {
+                suffix == want_suffix || suffix.ends_with(&format!("_{want_suffix}"))
+            })
             .unwrap_or(false);
         if !matches_rule {
             continue;
@@ -321,12 +323,7 @@ fn check_env_rules(reg: &Registry, env_mode: EnvMode, out: &mut Vec<Finding>) {
     }
 }
 
-fn check_url_defaults(
-    cfg_json: &Value,
-    reg: &Registry,
-    env_mode: EnvMode,
-    out: &mut Vec<Finding>,
-) {
+fn check_url_defaults(cfg_json: &Value, reg: &Registry, env_mode: EnvMode, out: &mut Vec<Finding>) {
     walk_urls(cfg_json, "", reg, env_mode, out);
 }
 
@@ -436,7 +433,10 @@ mod tests {
     fn registry_parses() {
         let reg: Registry = serde_json::from_str(BANNED_DEFAULTS_JSON).unwrap();
         assert!(!reg.banned_literal_values.is_empty());
-        assert!(reg.banned_env_combinations.iter().any(|c| c.component == "CronManager"));
+        assert!(reg
+            .banned_env_combinations
+            .iter()
+            .any(|c| c.component == "CronManager"));
     }
 
     #[test]
@@ -446,8 +446,9 @@ mod tests {
         let cfg = json!({});
         let findings = run(&cfg, EnvMode::Prod);
         assert!(
-            findings.iter().any(|f| f.path == "$ENV/CRONMANAGER_DB_PASSWORD"
-                && matches!(f.kind, Kind::Fatal)),
+            findings
+                .iter()
+                .any(|f| f.path == "$ENV/CRONMANAGER_DB_PASSWORD" && matches!(f.kind, Kind::Fatal)),
             "expected FATAL on missing CRONMANAGER_DB_PASSWORD under prod, got: {findings:?}",
         );
     }
@@ -494,8 +495,7 @@ mod tests {
         assert!(
             findings
                 .iter()
-                .any(|f| f.path == "$ENV/CRONMANAGER_DB_PASSWORD"
-                    && matches!(f.kind, Kind::Warn)),
+                .any(|f| f.path == "$ENV/CRONMANAGER_DB_PASSWORD" && matches!(f.kind, Kind::Warn)),
             "expected WARN under dev, got: {findings:?}",
         );
         std::env::remove_var("CRONMANAGER_DB_PASSWORD");
@@ -510,8 +510,9 @@ mod tests {
         });
         let findings = run(&cfg, EnvMode::Prod);
         assert!(
-            findings.iter().any(|f| f.path.ends_with("/password")
-                && matches!(f.kind, Kind::Fatal)),
+            findings
+                .iter()
+                .any(|f| f.path.ends_with("/password") && matches!(f.kind, Kind::Fatal)),
             "expected FATAL on /database/password=changeme, got: {findings:?}",
         );
     }
@@ -555,7 +556,10 @@ mod tests {
     fn url_endpoint_with_banned_default_is_fatal_under_prod() {
         let _g = ENV_LOCK.lock().unwrap();
         without_db_pw();
-        std::env::set_var("CRONMANAGER_DB_PASSWORD", "ActualProdPassword_X7qZ2vN!pL5aB");
+        std::env::set_var(
+            "CRONMANAGER_DB_PASSWORD",
+            "ActualProdPassword_X7qZ2vN!pL5aB",
+        );
         let cfg = json!({
             "upstream": { "url": "https://httpbin.org/get" }
         });

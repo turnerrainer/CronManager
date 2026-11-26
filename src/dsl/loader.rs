@@ -72,6 +72,13 @@ pub fn load_all(root: &Path) -> Result<Vec<LoadedJob>, CronManagerError> {
 /// The load itself is I/O-heavy and synchronous under the hood —
 /// we hand it to `spawn_blocking` so the timeout is a real
 /// wall-clock bound, not a courtesy await point.
+///
+/// Signature carries the full `LoadPolicy` field set as positional
+/// args because every production caller builds the policy from
+/// `SecurityConfig` at the call site. Clippy's `too_many_arguments`
+/// is suppressed here; refactoring to pass a `LoadPolicy` directly
+/// would touch every integration test.
+#[allow(clippy::too_many_arguments)]
 pub async fn load_all_bounded(
     root: &Path,
     max_file_bytes: u64,
