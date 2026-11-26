@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod dsl;
 pub mod env_safety;
 pub mod error;
+pub mod preflight;
 pub mod executor;
 pub mod history;
 pub mod router;

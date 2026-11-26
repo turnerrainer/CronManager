@@ -5,8 +5,8 @@
 
 use cronmanager::{
     config::AppConfig, doctor, dsl::loader, env_safety, executor::ExecutorBundle,
-    history::postgres::PostgresRecorder, history::NoopRecorder, router, scheduler::Scheduler,
-    signal::shutdown_signal,
+    history::postgres::PostgresRecorder, history::NoopRecorder, preflight, router,
+    scheduler::Scheduler, signal::shutdown_signal,
 };
 use std::sync::Arc;
 
@@ -60,6 +60,24 @@ async fn main() -> anyhow::Result<()> {
     if let Err(msg) = env_safety::enforce_posture(env, &env_safety::posture_checks_for(&cfg)) {
         return Err(anyhow::anyhow!(msg));
     }
+
+    // Pentest-readiness Tier-1 — preflight banned-defaults check.
+    // After config load, before any listener bind. Refuses to boot
+    // (exit 78 / EX_CONFIG) when a known-default credential, a
+    // low-entropy secret, a banned literal, or a banned-default URL
+    // is in the resolved config OR the env. Under APP_ENV=dev the
+    // same hits downgrade to WARN so local work isn't blocked.
+    // See src/preflight.rs + preflight/banned-defaults.json.
+    let preflight_mode = preflight::EnvMode::from_env_string(
+        std::env::var("APP_ENV")
+            .or_else(|_| std::env::var("ENVIRONMENT"))
+            .or_else(|_| std::env::var("DEPLOY_ENV"))
+            .unwrap_or_default()
+            .as_str(),
+    );
+    let cfg_json = serde_json::to_value(&cfg)
+        .map_err(|e| anyhow::anyhow!("preflight: failed to serialise config as JSON: {e}"))?;
+    preflight::run_or_exit(&cfg_json, preflight_mode);
 
     let bind = format!("0.0.0.0:{}", cfg.port);
     let admin_token = cfg.resolve_admin_token();

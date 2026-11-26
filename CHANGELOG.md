@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Preflight banned-defaults check wired into boot**. New
+  `src/preflight.rs` module (vendors
+  `preflight/banned-defaults.json` via `include_str!`) runs after
+  config load and before any listener bind. Checks:
+  - Every config leaf with a secret-shaped suffix
+    (`/password`, `/secret`, `/token`, `/key`, `/bearer`,
+    `/api_key`, `/*_password`, etc.) against literals + substrings
+    + Shannon entropy.
+  - CronManager-scoped env rules: `CRONMANAGER_DB_PASSWORD` must
+    be set under strict env_mode (prod / staging), and its value
+    must not match the banned-literals registry.
+  - URL-ish config fields against `banned_url_defaults`
+    (`localhost`, `host.docker.internal`, `127.0.0.1`,
+    `httpbin.org`) — FATAL under prod, WARN otherwise.
+
+  `APP_ENV` (or `ENVIRONMENT` / `DEPLOY_ENV`) determines strictness:
+  `dev` collapses most Fatals to Warn so local work isn't blocked;
+  any unrecognised value lands on `prod` for safety. On any Fatal
+  under strict env_mode, `main()` logs every finding and exits
+  with code 78 (EX_CONFIG). Previews are redacted (`ab***yz`) so
+  log lines never carry the full secret. Pentest-readiness Tier-1.
 - **D3-DSL-Debug-1 — gate shipped sample DSL behind dev-fixture
   pattern**. Moved `DSL/samples/shell/hello-world.yaml` and
   `DSL/samples/http/health-check.yaml` (the two deep-dive-flagged
