@@ -1796,6 +1796,149 @@ i: &i [*h,*h,*h,*h,*h,*h,*h,*h,*h]
         assert_eq!(out.len(), 1);
     }
 
+    /// D1-YAML-1 billion-laughs regression. A YAML file with N anchors
+    /// is refused BEFORE serde-yaml touches it, so an amplifier whose
+    /// expansion would allocate GB of memory can never reach the
+    /// parser. Pin the three distinct refusal paths of
+    /// `check_yaml_anchor_caps`: over-anchor count, over-depth per
+    /// line, and over-aggregate alias count.
+    #[test]
+    fn billion_laughs_over_anchor_count_refused_preparse() {
+        let tmp = TempDir::new().unwrap();
+        // 10 anchor definitions with a strict cap of 4 → refuse.
+        let body: String = (0..10)
+            .map(|i| format!("  key{i}: &anc{i} \"x\"\n"))
+            .collect::<String>();
+        let yaml = format!(
+            "job:\n  trigger: off\n  type: exec\n  command: /bin/true\n  _anchors:\n{body}"
+        );
+        write(tmp.path(), "bomb/file.yaml", &yaml);
+        let strict = LoadPolicy {
+            max_file_bytes: 8 * 1024 * 1024,
+            max_retry_count: u32::MAX,
+            min_cron_interval_secs: 0,
+            block_private_networks: false,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 4,
+            max_anchor_depth: 4,
+        };
+        let err = load_file_with_policy(tmp.path(), &tmp.path().join("bomb/file.yaml"), &strict)
+            .expect_err("over-anchor-count YAML should be refused pre-parse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("max_anchors_per_file") || msg.contains("billion-laughs"),
+            "unexpected err: {msg}",
+        );
+    }
+
+    #[test]
+    fn billion_laughs_over_depth_per_line_refused_preparse() {
+        // The canonical YAML amplifier is a sequence of N aliases on
+        // one line: `lol2: [*lol1, *lol1, *lol1, *lol1, ...]`.
+        let tmp = TempDir::new().unwrap();
+        // 1 anchor + 1 line with 8 aliases (cap of 4 per line) → refuse.
+        let yaml = "\
+job:
+  trigger: off
+  type: exec
+  command: /bin/true
+  _anchor: &lol0 \"x\"
+  _amp: [*lol0, *lol0, *lol0, *lol0, *lol0, *lol0, *lol0, *lol0]
+";
+        write(tmp.path(), "bomb/file.yaml", yaml);
+        let strict = LoadPolicy {
+            max_file_bytes: 8 * 1024 * 1024,
+            max_retry_count: u32::MAX,
+            min_cron_interval_secs: 0,
+            block_private_networks: false,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let err = load_file_with_policy(tmp.path(), &tmp.path().join("bomb/file.yaml"), &strict)
+            .expect_err("per-line amplifier should be refused pre-parse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("max_anchor_depth") || msg.contains("billion-laughs"),
+            "unexpected err: {msg}",
+        );
+    }
+
+    #[test]
+    fn billion_laughs_canonical_payload_refused() {
+        // The textbook YAML billion-laughs: 9 anchor definitions each
+        // referencing the previous one 9 times. With default caps
+        // (`max_anchors_per_file=32`, `max_anchor_depth=4`) this must
+        // be refused.
+        let tmp = TempDir::new().unwrap();
+        let yaml = "\
+job:
+  trigger: off
+  type: exec
+  command: /bin/true
+  lol1: &lol1 [\"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\"]
+  lol2: &lol2 [*lol1, *lol1, *lol1, *lol1, *lol1, *lol1, *lol1, *lol1, *lol1]
+  lol3: &lol3 [*lol2, *lol2, *lol2, *lol2, *lol2, *lol2, *lol2, *lol2, *lol2]
+  lol4: &lol4 [*lol3, *lol3, *lol3, *lol3, *lol3, *lol3, *lol3, *lol3, *lol3]
+  lol5: [*lol4, *lol4, *lol4, *lol4, *lol4, *lol4, *lol4, *lol4, *lol4]
+";
+        write(tmp.path(), "bomb/file.yaml", yaml);
+        let strict = LoadPolicy {
+            max_file_bytes: 8 * 1024 * 1024,
+            max_retry_count: u32::MAX,
+            min_cron_interval_secs: 0,
+            block_private_networks: false,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let err = load_file_with_policy(tmp.path(), &tmp.path().join("bomb/file.yaml"), &strict)
+            .expect_err("canonical billion-laughs should be refused pre-parse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("billion-laughs"),
+            "err should name the guard: {msg}",
+        );
+    }
+
+    #[test]
+    fn benign_anchor_use_under_caps_still_loads() {
+        // A legitimate single-anchor use case — defining a shared
+        // structure once — must still work at the default caps.
+        let tmp = TempDir::new().unwrap();
+        let yaml = "\
+job:
+  trigger: off
+  type: exec
+  command: /bin/true
+  _defaults: &d { retry: 1 }
+  ref: *d
+";
+        write(tmp.path(), "ok/file.yaml", yaml);
+        let strict = LoadPolicy {
+            max_file_bytes: 8 * 1024 * 1024,
+            max_retry_count: u32::MAX,
+            min_cron_interval_secs: 0,
+            block_private_networks: false,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        // Load may still fail for unrelated reasons (unknown fields in
+        // our mini-schema) — the regression we pin here is that the
+        // anchor check does NOT refuse a benign single-anchor file.
+        match load_file_with_policy(tmp.path(), &tmp.path().join("ok/file.yaml"), &strict) {
+            Ok(_) => {}
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    !msg.contains("billion-laughs"),
+                    "benign single-anchor file must not trip the billion-laughs guard; got: {msg}",
+                );
+            }
+        }
+    }
+
     #[test]
     fn time_window_open_ended() {
         let start_only = TimeWindow {
