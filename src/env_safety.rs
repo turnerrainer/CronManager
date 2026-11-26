@@ -90,6 +90,7 @@ pub const DEV_ONLY_DSL_PATTERNS: &[&str] = &[
     "example-",
     "-example",
     "/dev/",
+    "/dev-fixtures/",
     "/mocks/",
 ];
 
@@ -549,6 +550,7 @@ mod tests {
             ("/app/DSL/example-http/fetch.yaml", "example-"),
             ("/app/DSL/http/prod-example/fetch.yaml", "-example"),
             ("/app/DSL/dev/probe.yaml", "/dev/"),
+            ("/app/DSL/dev-fixtures/http/hc.yaml", "/dev-fixtures/"),
             ("/app/DSL/mocks/probe.yaml", "/mocks/"),
         ];
         for (path, expected) in cases {

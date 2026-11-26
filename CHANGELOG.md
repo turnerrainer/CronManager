@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **D3-DSL-Debug-1 — gate shipped sample DSL behind dev-fixture
+  pattern**. Moved `DSL/samples/shell/hello-world.yaml` and
+  `DSL/samples/http/health-check.yaml` (the two deep-dive-flagged
+  files that fired every 10 / 5 minutes against `httpbin.org`
+  without operator knowledge) to `DSL/dev-fixtures/shell/` and
+  `DSL/dev-fixtures/http/`. Added `/dev-fixtures/` to
+  `env_safety::DEV_ONLY_DSL_PATTERNS` so the existing
+  `allow_dev_fixture_dsls=false` posture refuses them on non-dev
+  `APP_ENV`. Dev deployments still get the demos (with a WARN);
+  prod boots refuse them before the first fire. Pentest-readiness
+  Tier-1.
 - **D2-JobName-1 — validate job + group names at DSL load**. Added
   `JobKey::validated(group, name, source_path) -> Result` in
   `src/dsl/mod.rs` that enforces
