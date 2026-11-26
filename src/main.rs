@@ -128,6 +128,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.security.min_cron_interval_secs,
         cfg.security.block_private_networks,
         dev_fixture_action,
+        cfg.security.max_anchors_per_file,
+        cfg.security.max_anchor_depth,
     )
     .await?;
     let job_count = jobs.len();

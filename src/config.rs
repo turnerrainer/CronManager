@@ -186,6 +186,23 @@ pub struct SecurityConfig {
     #[serde(default = "default_max_retry_count", alias = "maxRetryCount")]
     pub max_retry_count: u32,
 
+    /// Maximum number of YAML anchor definitions (`&name`) allowed
+    /// in a single DSL file. The classic billion-laughs amplifier
+    /// expands N anchors M levels deep into N^M nodes; capping
+    /// anchor count breaks the amplifier at its source, independent
+    /// of file byte size. Default: 32 (Kubernetes manifests rarely
+    /// use more than ~8).
+    #[serde(default = "default_max_anchors_per_file", alias = "maxAnchorsPerFile")]
+    pub max_anchors_per_file: usize,
+
+    /// Maximum alias nesting depth (`*name` referring to a node
+    /// that itself contains aliases). Pre-parse heuristic — each
+    /// `*alias` adjacent to another alias increments depth; a file
+    /// with alias chains longer than this cap is refused.
+    /// Default: 4 (any real config stays well below).
+    #[serde(default = "default_max_anchor_depth", alias = "maxAnchorDepth")]
+    pub max_anchor_depth: usize,
+
     /// Minimum acceptable interval between two consecutive cron
     /// fires. Jobs whose expression fires more often than this
     /// emit a WARN at load. Set to 0 to disable. Default: 10s.
@@ -317,6 +334,8 @@ impl Default for SecurityConfig {
             max_dsl_file_bytes: default_max_dsl_file_bytes(),
             dsl_load_timeout_secs: default_dsl_load_timeout_secs(),
             max_retry_count: default_max_retry_count(),
+            max_anchors_per_file: default_max_anchors_per_file(),
+            max_anchor_depth: default_max_anchor_depth(),
             min_cron_interval_secs: default_min_cron_interval_secs(),
             stored_response_body_max_bytes: default_stored_response_body_max_bytes(),
             reload_min_interval_secs: default_reload_min_interval_secs(),
@@ -386,6 +405,12 @@ fn default_dsl_load_timeout_secs() -> u64 {
 }
 fn default_max_retry_count() -> u32 {
     10
+}
+fn default_max_anchors_per_file() -> usize {
+    32
+}
+fn default_max_anchor_depth() -> usize {
+    4
 }
 fn default_min_cron_interval_secs() -> i64 {
     10

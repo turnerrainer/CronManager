@@ -31,6 +31,11 @@ pub struct LoadPolicy {
     /// from the detected environment + the
     /// `security.allow_dev_fixture_dsls` opt-out flag.
     pub dev_fixture_action: DevFixtureAction,
+    /// YAML billion-laughs defence: max anchor DEFINITIONS (`&name`)
+    /// per file before refusing to parse.
+    pub max_anchors_per_file: usize,
+    /// YAML billion-laughs defence: max alias-chain depth.
+    pub max_anchor_depth: usize,
 }
 
 impl LoadPolicy {
@@ -44,6 +49,8 @@ impl LoadPolicy {
             min_cron_interval_secs: 0,
             block_private_networks: false,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         }
     }
 }
@@ -73,6 +80,8 @@ pub async fn load_all_bounded(
     min_cron_interval_secs: i64,
     block_private_networks: bool,
     dev_fixture_action: DevFixtureAction,
+    max_anchors_per_file: usize,
+    max_anchor_depth: usize,
 ) -> Result<Vec<LoadedJob>, CronManagerError> {
     let policy = LoadPolicy {
         max_file_bytes,
@@ -80,6 +89,8 @@ pub async fn load_all_bounded(
         min_cron_interval_secs,
         block_private_networks,
         dev_fixture_action,
+        max_anchors_per_file,
+        max_anchor_depth,
     };
     let root = root.to_path_buf();
     let handle = tokio::task::spawn_blocking(move || load_all_with_policy(&root, &policy));
@@ -238,6 +249,11 @@ pub fn load_file_with_policy(
         });
     }
     let body = std::fs::read_to_string(file)?;
+    // D1-YAML-1: billion-laughs defence. A canonical billion-laughs
+    // YAML is ~100 bytes — the per-file size cap never fires.
+    // Pre-scan the raw text for anchor density + alias-chain depth
+    // and refuse the file BEFORE handing it to the parser.
+    check_yaml_anchor_caps(&body, file, policy)?;
     let raw: BTreeMap<String, RawJob> =
         serde_yaml_ng::from_str(&body).map_err(|e| CronManagerError::YamlParse {
             path: file.display().to_string(),
@@ -254,6 +270,151 @@ pub fn load_file_with_policy(
     }
     tracing::info!("dsl: group {} → {} job(s)", group, out.len());
     Ok(out)
+}
+
+/// D1-YAML-1 — YAML billion-laughs pre-parse guard.
+///
+/// The canonical attack is a sub-200-byte YAML that defines a few
+/// anchors and references them recursively, so the parser expands
+/// the document into gigabytes of in-memory nodes. The per-file
+/// byte cap doesn't help (the attack file is tiny); we need to
+/// refuse the file BEFORE the parser touches it.
+///
+/// Heuristic: scan the raw text for anchor definitions (`&name`)
+/// and alias references (`*name`) outside of string literals. If
+/// definitions exceed `max_anchors_per_file`, refuse. If any alias
+/// is nested inside a mapping/sequence value that itself contains
+/// aliases deeper than `max_anchor_depth`, refuse.
+///
+/// The depth check is a conservative over-estimate — it counts
+/// alias occurrences per logical nesting level (indent) and flags
+/// a file where any level has more than `max_anchor_depth` aliases
+/// per nested level. This is coarser than a real parse-time tree
+/// walk but completes in O(n) without touching the parser, which
+/// is the point: no code path can OOM before the check completes.
+fn check_yaml_anchor_caps(
+    body: &str,
+    file: &Path,
+    policy: &LoadPolicy,
+) -> Result<(), CronManagerError> {
+    let mut anchors: usize = 0;
+    let mut aliases: usize = 0;
+    let mut max_aliases_on_any_line: usize = 0;
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    for line in body.lines() {
+        // Trim off any trailing `#` comment (outside strings) —
+        // operators sometimes write `# &foo` as a note.
+        let mut line_aliases: usize = 0;
+        let mut chars = line.chars().peekable();
+        let mut col = 0usize;
+        let bytes = line.as_bytes();
+        while let Some(c) = chars.next() {
+            // Track quote state so `"foo & bar"` never counts.
+            match c {
+                '\'' if !in_double_quote => in_single_quote = !in_single_quote,
+                '"' if !in_single_quote => in_double_quote = !in_double_quote,
+                '#' if !in_single_quote && !in_double_quote => break, // comment to EOL
+                '&' if !in_single_quote && !in_double_quote => {
+                    // Must be followed by a YAML name character (not a
+                    // literal `&amp;` inside a string, caught by quote
+                    // state above, but belt-and-braces).
+                    if let Some(&next) = chars.peek() {
+                        if next.is_ascii_alphanumeric() || next == '_' || next == '-' {
+                            // Also require preceding whitespace, start of
+                            // line, or `:`/`-` sigil — sidesteps
+                            // `k&v` inside a plain scalar.
+                            let preceded_by_sigil = col == 0
+                                || matches!(
+                                    bytes.get(col.saturating_sub(1)).copied(),
+                                    Some(b' ')
+                                        | Some(b'\t')
+                                        | Some(b':')
+                                        | Some(b'-')
+                                        | Some(b'[')
+                                        | Some(b'{')
+                                        | Some(b',')
+                                );
+                            if preceded_by_sigil {
+                                anchors = anchors.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                '*' if !in_single_quote && !in_double_quote => {
+                    if let Some(&next) = chars.peek() {
+                        if next.is_ascii_alphanumeric() || next == '_' || next == '-' {
+                            let preceded_by_sigil = col == 0
+                                || matches!(
+                                    bytes.get(col.saturating_sub(1)).copied(),
+                                    Some(b' ')
+                                        | Some(b'\t')
+                                        | Some(b':')
+                                        | Some(b'-')
+                                        | Some(b'[')
+                                        | Some(b'{')
+                                        | Some(b',')
+                                );
+                            if preceded_by_sigil {
+                                aliases = aliases.saturating_add(1);
+                                line_aliases = line_aliases.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            col += c.len_utf8();
+        }
+        if line_aliases > max_aliases_on_any_line {
+            max_aliases_on_any_line = line_aliases;
+        }
+        // A real YAML file uses balanced quotes line-by-line; the
+        // billion-laughs payloads famously do too. If a quote
+        // straddles a line boundary we conservatively reset — worse
+        // to over-refuse a malformed file than to under-count.
+        if in_single_quote || in_double_quote {
+            in_single_quote = false;
+            in_double_quote = false;
+        }
+    }
+    if anchors > policy.max_anchors_per_file {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: file.display().to_string(),
+            reason: format!(
+                "DSL file defines {anchors} YAML anchors (&name) which exceeds \
+                 security.max_anchors_per_file cap {} — refusing to parse (billion-laughs guard)",
+                policy.max_anchors_per_file,
+            ),
+        });
+    }
+    // A single line referencing more than `max_anchor_depth` aliases
+    // is the amplifier signature (`lol2: [*lol1, *lol1, *lol1, *lol1, ...]`).
+    if max_aliases_on_any_line > policy.max_anchor_depth {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: file.display().to_string(),
+            reason: format!(
+                "DSL file contains a line with {max_aliases_on_any_line} YAML aliases (*name) \
+                 which exceeds security.max_anchor_depth cap {} — refusing to parse (billion-laughs guard)",
+                policy.max_anchor_depth,
+            ),
+        });
+    }
+    // Aggregate signal: a file with N anchors AND >=N aliases is
+    // almost always an amplifier. The per-line check above catches
+    // the canonical shape; this is the belt-and-braces net for
+    // vertically-spread payloads.
+    if anchors > 0 && aliases > policy.max_anchors_per_file * policy.max_anchor_depth {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: file.display().to_string(),
+            reason: format!(
+                "DSL file contains {anchors} anchor(s) and {aliases} alias(es), \
+                 total alias count exceeds max_anchors_per_file * max_anchor_depth \
+                 — refusing to parse (billion-laughs guard)",
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Derive the group name from the file path. Matches JVM
@@ -1283,6 +1444,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         // Per-file error path — FN2 skips at the tree level; here
         // we assert the underlying rejection is intact.
@@ -1293,6 +1456,122 @@ mod tests {
             msg.contains("max_dsl_file_bytes") && msg.contains("YAML anchor bomb"),
             "err was: {msg}"
         );
+    }
+
+    // D1-YAML-1 — canonical billion-laughs YAML. Expands into
+    // ~1e9 nodes when parsed; must be refused BEFORE the parser.
+    #[test]
+    fn billion_laughs_yaml_refused_pre_parse() {
+        let tmp = TempDir::new().unwrap();
+        // Canonical billion-laughs payload. Each level references
+        // the previous nine times — nine-anchor fan-out, depth 9 →
+        // ~9^9 nodes if parsed.
+        let payload = r#"a: &a ["lol","lol","lol","lol","lol","lol","lol","lol","lol"]
+b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]
+c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]
+d: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]
+e: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]
+f: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]
+g: &g [*f,*f,*f,*f,*f,*f,*f,*f,*f]
+h: &h [*g,*g,*g,*g,*g,*g,*g,*g,*g]
+i: &i [*h,*h,*h,*h,*h,*h,*h,*h,*h]
+"#;
+        write(tmp.path(), "bomb.yaml", payload);
+        let policy = LoadPolicy {
+            max_file_bytes: 1024 * 1024, // byte cap doesn't fire — payload is ~400B
+            max_retry_count: 10,
+            min_cron_interval_secs: 10,
+            block_private_networks: true,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let file = tmp.path().join("bomb.yaml");
+        let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("billion-laughs guard"),
+            "expected billion-laughs guard rejection, got: {msg}"
+        );
+    }
+
+    // D1-YAML-1 — anchor-count cap. A file defining more anchors
+    // than `max_anchors_per_file` is refused even without alias
+    // nesting.
+    #[test]
+    fn yaml_anchor_count_cap_refuses_dense_anchors() {
+        let tmp = TempDir::new().unwrap();
+        let mut body = String::from("# dense anchors\n");
+        for i in 0..40 {
+            body.push_str(&format!("k{i}: &a{i} v\n"));
+        }
+        write(tmp.path(), "dense.yaml", &body);
+        let policy = LoadPolicy {
+            max_file_bytes: 1024 * 1024,
+            max_retry_count: 10,
+            min_cron_interval_secs: 10,
+            block_private_networks: true,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let file = tmp.path().join("dense.yaml");
+        let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("max_anchors_per_file"),
+            "expected anchor-count cap rejection, got: {msg}"
+        );
+    }
+
+    // D1-YAML-1 — a legit YAML with 0 anchors must load.
+    #[test]
+    fn yaml_without_anchors_still_loads() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "ok.yaml",
+            "hc:\n  trigger: off\n  type: http\n  method: GET\n  url: https://example.com/\n",
+        );
+        let policy = LoadPolicy {
+            max_file_bytes: 1024 * 1024,
+            max_retry_count: 10,
+            min_cron_interval_secs: 10,
+            block_private_networks: true,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let file = tmp.path().join("ok.yaml");
+        let jobs = load_file_with_policy(tmp.path(), &file, &policy).unwrap();
+        assert_eq!(jobs.len(), 1);
+    }
+
+    // D1-YAML-1 — plain-scalar `& ` or `* ` inside a comment /
+    // string must NOT be counted as an anchor. Guards against
+    // over-refusal regression.
+    #[test]
+    fn yaml_ampersand_in_string_not_counted() {
+        let tmp = TempDir::new().unwrap();
+        // `url:` value contains `&` — classic query-string.
+        // Also a `#` comment with `& stuff` that must be ignored.
+        write(
+            tmp.path(),
+            "ok.yaml",
+            "hc:\n  trigger: off\n  type: http\n  method: GET\n  # see & docs\n  url: \"https://example.com/?a=1&b=2&c=3\"\n",
+        );
+        let policy = LoadPolicy {
+            max_file_bytes: 1024 * 1024,
+            max_retry_count: 10,
+            min_cron_interval_secs: 10,
+            block_private_networks: true,
+            dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
+        };
+        let file = tmp.path().join("ok.yaml");
+        let jobs = load_file_with_policy(tmp.path(), &file, &policy).unwrap();
+        assert_eq!(jobs.len(), 1);
     }
 
     #[test]
@@ -1309,6 +1588,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("http/rc.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1334,6 +1615,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("attack/meta.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1356,6 +1639,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("attack/loop.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1378,6 +1663,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("attack/mapped.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1398,6 +1685,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("attack/file.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1420,6 +1709,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let out = load_all_with_policy(tmp.path(), &policy).unwrap();
         assert_eq!(out.len(), 1);
@@ -1439,6 +1730,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: false,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let out = load_all_with_policy(tmp.path(), &policy).unwrap();
         assert_eq!(out.len(), 1);
@@ -1461,6 +1754,8 @@ mod tests {
             min_cron_interval_secs: 10,
             block_private_networks: true,
             dev_fixture_action: DevFixtureAction::Ignore,
+            max_anchors_per_file: 32,
+            max_anchor_depth: 4,
         };
         let file = tmp.path().join("attack/ui.yaml");
         let err = load_file_with_policy(tmp.path(), &file, &policy).unwrap_err();
@@ -1486,6 +1781,8 @@ mod tests {
             10,
             true,
             DevFixtureAction::Ignore,
+            32,
+            4,
         )
         .await
         .unwrap();

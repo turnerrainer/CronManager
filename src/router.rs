@@ -669,6 +669,8 @@ async fn reload_jobs(
         s.cfg.security.min_cron_interval_secs,
         s.cfg.security.block_private_networks,
         dev_fixture_action,
+        s.cfg.security.max_anchors_per_file,
+        s.cfg.security.max_anchor_depth,
     )
     .await?;
     let count = s.scheduler.reload_from(jobs)?;

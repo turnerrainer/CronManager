@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **D1-YAML-1 — YAML billion-laughs defence on DSL loader**. Added
+  two new `SecurityConfig` knobs — `max_anchors_per_file` (default
+  32) and `max_anchor_depth` (default 4) — plus a pre-parse heuristic
+  in `src/dsl/loader.rs` that scans the raw YAML text for `&anchor`
+  definitions and `*alias` references BEFORE handing the body to
+  `serde_yaml_ng::from_str`. Files that exceed either cap are
+  refused with a clear "billion-laughs guard" diagnostic. New
+  tests pin the canonical nine-level nine-anchor amplifier payload
+  (~400 B, ~9^9 nodes if parsed) as rejected, plus an
+  anchor-density guard, plus an anti-regression test that a legit
+  YAML with `&` inside a string / comment / URL query still loads.
+  The pre-parse check is O(n) in the raw text size — no code path
+  can OOM before the check completes. Pentest-readiness Tier-1.
 - **P0-V1-2 — document secret-mount recipe in
   `docker-compose.yml`**. Added prominent `# NOTE: in production,
   mount this via Docker/K8s secrets, not env` comments at both

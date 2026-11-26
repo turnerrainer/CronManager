@@ -108,6 +108,8 @@ fn u18_shipped_samples_tree_loads_under_refuse_action() {
         min_cron_interval_secs: 0,
         block_private_networks: false,
         dev_fixture_action: DevFixtureAction::Refuse,
+        max_anchors_per_file: 32,
+        max_anchor_depth: 4,
     };
     let jobs = loader::load_all_with_policy(&samples_root(), &policy)
         .expect("shipped samples must load under prod-strict LoadPolicy");
@@ -140,6 +142,8 @@ fn u18_dev_fixture_file_refused_in_prod() {
         min_cron_interval_secs: 0,
         block_private_networks: false,
         dev_fixture_action: action,
+        max_anchors_per_file: 32,
+        max_anchor_depth: 4,
     };
     let err = loader::load_all_with_policy(tmp.path(), &policy).unwrap_err();
     let msg = err.to_string();
@@ -166,6 +170,8 @@ fn u18_dev_fixture_file_permitted_in_dev_with_warn() {
         min_cron_interval_secs: 0,
         block_private_networks: false,
         dev_fixture_action: action,
+        max_anchors_per_file: 32,
+        max_anchor_depth: 4,
     };
     let jobs = loader::load_all_with_policy(tmp.path(), &policy).unwrap();
     assert_eq!(jobs.len(), 1);
@@ -190,6 +196,8 @@ fn u18_dev_fixture_file_permitted_in_prod_when_opted_out() {
         min_cron_interval_secs: 0,
         block_private_networks: false,
         dev_fixture_action: action,
+        max_anchors_per_file: 32,
+        max_anchor_depth: 4,
     };
     let jobs = loader::load_all_with_policy(tmp.path(), &policy).unwrap();
     assert_eq!(jobs.len(), 1);
@@ -221,6 +229,8 @@ fn u18_first_dev_fixture_match_is_fatal_even_after_good_files() {
         min_cron_interval_secs: 0,
         block_private_networks: false,
         dev_fixture_action: action,
+        max_anchors_per_file: 32,
+        max_anchor_depth: 4,
     };
     let err = loader::load_all_with_policy(tmp.path(), &policy).unwrap_err();
     assert!(err.to_string().contains("REFUSING TO LOAD"));
