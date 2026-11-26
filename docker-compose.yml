@@ -81,3 +81,34 @@ services:
 volumes:
   cronmanager-db:
     name: cronmanager-timescaledb-data
+
+# Production secret-mount recipe (P0-V1-2).
+#
+# The default compose file above passes the DB password via
+# `environment:` which is visible to anyone with access to the
+# docker socket via `docker inspect`. For production, run compose
+# with the following override to mount the password as a file
+# under `/run/secrets/db_password` and reference it from the
+# container's entrypoint / app config instead of the env block.
+#
+# Example override (save as `docker-compose.secrets.yml` and merge
+# with `docker compose -f docker-compose.yml -f docker-compose.secrets.yml up`):
+#
+#   secrets:
+#     db_password:
+#       file: ./secrets/db_password.txt   # 0600, owned by root, gitignored
+#   services:
+#     timescaledb:
+#       environment:
+#         POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+#       secrets:
+#         - db_password
+#     cronmanager:
+#       secrets:
+#         - db_password
+#       # Then have the entrypoint read /run/secrets/db_password and
+#       # set CRONMANAGER_DB_PASSWORD before exec'ing the binary, OR
+#       # teach the binary a CRONMANAGER_DB_PASSWORD_FILE knob.
+#
+# K8s deployments should use a `Secret` + `secretKeyRef` env source
+# (already the pattern in CI_CD/ helm charts) or a projected volume.

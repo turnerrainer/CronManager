@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **P0-V1-2 — document secret-mount recipe in
+  `docker-compose.yml`**. Added prominent `# NOTE: in production,
+  mount this via Docker/K8s secrets, not env` comments at both
+  password env-var sites plus a full copy-paste override recipe at
+  the file tail showing `secrets:` top-level + per-service mount
+  via `POSTGRES_PASSWORD_FILE`. The default compose file still
+  uses env-vars (simplest for dev / zero-config), but operators
+  now have the drop-in override for prod. Pentest-readiness
+  Tier-1.
 - **P0-V1-1 — drop `:-cronmanager_password` default from
   `docker-compose.yml`**. All three
   `${CRONMANAGER_DB_PASSWORD:-cronmanager_password}` occurrences
