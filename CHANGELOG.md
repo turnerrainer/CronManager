@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **D2-JobName-1 — validate job + group names at DSL load**. Added
+  `JobKey::validated(group, name, source_path) -> Result` in
+  `src/dsl/mod.rs` that enforces
+  `^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$` on both identifiers.
+  The DSL loader now calls `validated` per-record, so a job named
+  `../../../etc/passwd`, `name\r\nX-Injected`, `--help`, `name/slash`,
+  unicode, NUL byte, oversize (>64), or empty is refused with a
+  clear diagnostic (flowing through the FN2 per-file skip-and-warn
+  path). Leading `-` is banned so a job name can never become an
+  argv flag at any downstream use. Infallible `JobKey::new` kept
+  for test / internal use where values have already been validated
+  at the load boundary. Pentest-readiness Tier-1.
 - **D1-YAML-1 — YAML billion-laughs defence on DSL loader**. Added
   two new `SecurityConfig` knobs — `max_anchors_per_file` (default
   32) and `max_anchor_depth` (default 4) — plus a pre-parse heuristic

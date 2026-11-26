@@ -262,7 +262,14 @@ pub fn load_file_with_policy(
     let group = group_from_path(root, file);
     let mut out = Vec::with_capacity(raw.len());
     for (name, raw_job) in raw {
-        let spec = raw_job.into_spec(JobKey::new(group.clone(), name), file, policy)?;
+        // D2-JobName-1: reject group + name values that don't
+        // match ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$. Blocks
+        // `../etc/passwd`, CRLF, NUL, shell meta, leading dash
+        // (argv confusion), unicode, and oversize names at the
+        // load boundary. Failures here flow through the normal
+        // FN2 skip-and-warn path.
+        let key = JobKey::validated(group.clone(), name, &file.display().to_string())?;
+        let spec = raw_job.into_spec(key, file, policy)?;
         out.push(LoadedJob {
             spec,
             source_path: file.to_path_buf(),

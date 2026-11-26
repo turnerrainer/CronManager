@@ -3,6 +3,7 @@
 //! Wire shape: see book/src/configuration.md §"YAML job file
 //! shape". Every JVM DSL field has a Rust equivalent here.
 
+use crate::error::CronManagerError;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -18,11 +19,181 @@ pub struct JobKey {
 }
 
 impl JobKey {
+    /// Infallible constructor — used by unit tests and by code
+    /// paths where the group / name have ALREADY been validated by
+    /// [`JobKey::validated`]. Prefer [`JobKey::validated`] for any
+    /// value flowing in from a DSL file, HTTP request path
+    /// segment, or other external source.
+    ///
+    /// Kept infallible because every call site in the scheduler /
+    /// executor / router already receives values that were checked
+    /// at the load boundary; propagating a Result through those
+    /// paths would be noise.
     pub fn new(group: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             group: group.into(),
             name: name.into(),
         }
+    }
+
+    /// Validating constructor — rejects group / name values that
+    /// don't match `^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$`. Called at
+    /// DSL load time (per-job record) and by the `/execute`,
+    /// `/stop`, `/reload/{group}` admin paths before the string
+    /// hits the scheduler map lookup.
+    ///
+    /// D2-JobName-1: the JVM accepted any string including
+    /// `../../../etc/passwd`, `job\r\nX-Injected: evil`, and NUL
+    /// bytes. On its own that only corrupted log lines, but once
+    /// the group name is derived from a file path and used to
+    /// derive filesystem-adjacent identifiers, a job named
+    /// `../secret` is a directory-traversal primitive at any
+    /// future caller that joins it onto a path. Fail at the
+    /// boundary.
+    pub fn validated(
+        group: impl Into<String>,
+        name: impl Into<String>,
+        source_path: &str,
+    ) -> Result<Self, CronManagerError> {
+        let group = group.into();
+        let name = name.into();
+        validate_identifier("group", &group, source_path)?;
+        validate_identifier("name", &name, source_path)?;
+        Ok(Self { group, name })
+    }
+}
+
+/// Validate a single identifier (group or job name) against the
+/// `^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$` rule. The first character
+/// must be alnum or `_` (no dash — defends against `--help` style
+/// argv confusion if the name ever flows into argv); every
+/// subsequent char may additionally be `-`; max length 64.
+fn validate_identifier(
+    which: &'static str,
+    value: &str,
+    source_path: &str,
+) -> Result<(), CronManagerError> {
+    if value.is_empty() {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: source_path.to_string(),
+            reason: format!("empty {which}; must match ^[a-zA-Z0-9_][a-zA-Z0-9_-]{{0,63}}$"),
+        });
+    }
+    if value.len() > 64 {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: source_path.to_string(),
+            reason: format!(
+                "{which} '{value}' is {} bytes; max 64 (must match ^[a-zA-Z0-9_][a-zA-Z0-9_-]{{0,63}}$)",
+                value.len(),
+            ),
+        });
+    }
+    let mut chars = value.chars();
+    let first = chars.next().expect("non-empty checked above");
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return Err(CronManagerError::InvalidJobDefinition {
+            source_path: source_path.to_string(),
+            reason: format!(
+                "{which} '{value}' first char '{first}' is not [a-zA-Z0-9_] \
+                 (must match ^[a-zA-Z0-9_][a-zA-Z0-9_-]{{0,63}}$)"
+            ),
+        });
+    }
+    for c in chars {
+        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err(CronManagerError::InvalidJobDefinition {
+                source_path: source_path.to_string(),
+                reason: format!(
+                    "{which} '{value}' contains disallowed char '{c}' \
+                     (must match ^[a-zA-Z0-9_][a-zA-Z0-9_-]{{0,63}}$)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn job_key_validated_accepts_normal_names() {
+        for (g, n) in [
+            ("ops", "nightly-backup"),
+            ("http", "hc"),
+            ("_internal", "job1"),
+            ("A", "B"),
+            ("a1-b2_c3", "x_y-z"),
+        ] {
+            JobKey::validated(g, n, "<test>").unwrap_or_else(|e| {
+                panic!("expected '{g}' / '{n}' to validate, got: {e}")
+            });
+        }
+    }
+
+    #[test]
+    fn job_key_validated_rejects_path_traversal() {
+        // The task's canonical pentest input.
+        let err = JobKey::validated("../etc/passwd", "name", "<test>").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("first char '.'") || msg.contains("disallowed"),
+            "err was: {msg}",
+        );
+
+        let err = JobKey::validated("ok", "../../../etc/passwd", "<test>").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("first char '.'") || msg.contains("disallowed"),
+            "err was: {msg}",
+        );
+    }
+
+    #[test]
+    fn job_key_validated_rejects_control_and_special_chars() {
+        for bad in [
+            "name with space",
+            "name\r\ninject",
+            "name\0nul",
+            "name/slash",
+            "name\\backslash",
+            "name;cmd",
+            "name|pipe",
+            "name$env",
+            "name`backtick`",
+            "name#hash",
+            "ümlaut",
+            "", // empty
+        ] {
+            let err = JobKey::validated("g", bad, "<test>").unwrap_err();
+            assert!(
+                err.to_string().contains("name")
+                    || err.to_string().contains("empty"),
+                "bad name '{bad}' should be rejected, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn job_key_validated_rejects_leading_dash() {
+        // Belt-and-braces: a job named `--help` flowing into an argv
+        // position is bad news. The first-char rule bans leading `-`.
+        let err = JobKey::validated("g", "--help", "<test>").unwrap_err();
+        assert!(err.to_string().contains("first char '-'"), "err: {err}");
+    }
+
+    #[test]
+    fn job_key_validated_rejects_oversize_name() {
+        let huge = "a".repeat(65);
+        let err = JobKey::validated("g", &huge, "<test>").unwrap_err();
+        assert!(err.to_string().contains("max 64"), "err: {err}");
+    }
+
+    #[test]
+    fn job_key_validated_rejects_null_bytes() {
+        let err = JobKey::validated("g", "name\0nul", "<test>").unwrap_err();
+        assert!(err.to_string().contains("disallowed"), "err: {err}");
     }
 }
 
