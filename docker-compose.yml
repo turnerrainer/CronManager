@@ -7,7 +7,9 @@ services:
     environment:
       POSTGRES_DB: cronmanager
       POSTGRES_USER: cronmanager
-      POSTGRES_PASSWORD: ${CRONMANAGER_DB_PASSWORD:-cronmanager_password}
+      # NOTE: in production, mount this via Docker/K8s secrets, not env.
+      # See the top-level `secrets:` TODO below.
+      POSTGRES_PASSWORD: ${CRONMANAGER_DB_PASSWORD:?CRONMANAGER_DB_PASSWORD is required}
       TZ: Europe/Tallinn
     ports:
       - "5432:5432"
@@ -37,9 +39,11 @@ services:
     #   - ./scripts:/app/scripts:ro      # your own shell scripts
     environment:
       RUST_LOG: info
-      CRONMANAGER_DB_PASSWORD: ${CRONMANAGER_DB_PASSWORD:-cronmanager_password}
+      # NOTE: in production, mount this via Docker/K8s secrets, not env.
+      # Env-vars are visible to anyone with docker socket via `docker inspect`.
+      CRONMANAGER_DB_PASSWORD: ${CRONMANAGER_DB_PASSWORD:?CRONMANAGER_DB_PASSWORD is required}
       CRONMANAGER_DATABASE_URL: >-
-        postgres://cronmanager:${CRONMANAGER_DB_PASSWORD:-cronmanager_password}@timescaledb:5432/cronmanager
+        postgres://cronmanager:${CRONMANAGER_DB_PASSWORD:?CRONMANAGER_DB_PASSWORD is required}@timescaledb:5432/cronmanager
     depends_on:
       timescaledb:
         condition: service_healthy

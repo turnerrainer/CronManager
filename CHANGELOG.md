@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **P0-V1-1 — drop `:-cronmanager_password` default from
+  `docker-compose.yml`**. All three
+  `${CRONMANAGER_DB_PASSWORD:-cronmanager_password}` occurrences
+  (lines 10, 40, 42) now use `${CRONMANAGER_DB_PASSWORD:?...}` so
+  `docker compose up` fails fast when the env var is unset instead
+  of silently falling back to a hard-coded default password. No
+  matching `:-password` style fallbacks found elsewhere in the
+  repo. Pentest-readiness Tier-1.
 - Fix the red `security` workflow (daily scheduled runs failing since
   at least 2026-11-05). Three new RustSec advisories hit an unchanged
   `Cargo.lock`:
