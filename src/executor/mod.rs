@@ -73,12 +73,20 @@ impl ExecutorBundle {
     /// false. Kept as an associated function so tests can drive the
     /// bundle offline by setting `offline_mode = true` directly.
     pub fn offline_from_env() -> bool {
-        match std::env::var("CRONMANAGER_OFFLINE") {
-            Ok(v) => matches!(
+        Self::parse_offline(std::env::var("CRONMANAGER_OFFLINE").ok().as_deref())
+    }
+
+    /// Pure parser behind [`Self::offline_from_env`]. Split out so
+    /// tests can cover every accepted spelling without mutating the
+    /// process-global environment (which races with any concurrent
+    /// test that builds an `ExecutorBundle`).
+    pub(crate) fn parse_offline(raw: Option<&str>) -> bool {
+        match raw {
+            Some(v) => matches!(
                 v.trim().to_ascii_lowercase().as_str(),
                 "true" | "1" | "yes" | "on"
             ),
-            Err(_) => false,
+            None => false,
         }
     }
 
@@ -730,32 +738,29 @@ mod tests {
         }
     }
 
-    /// The env-var read is a process-global side-channel; other
-    /// tests in this binary construct their own bundles via
-    /// `ExecutorBundle::new`, which reads the same var. Serialise
-    /// with a module-level mutex so the "truthy" phase of this
-    /// test can't accidentally flip a concurrent test's bundle
-    /// into offline mode. Save/restore the prior value on both
-    /// entry and exit.
+    /// Covers every accepted spelling of `CRONMANAGER_OFFLINE` via the
+    /// pure parser. Deliberately does NOT call `std::env::set_var`:
+    /// the earlier version did, and flipped the variable to `true`
+    /// while other tests were building `ExecutorBundle`s, which made
+    /// `history_entry_on_fire_time_env_failure_has_no_value` fail
+    /// intermittently (bundle went offline, no real dispatch).
     #[test]
     fn offline_from_env_accepts_truthy_variants() {
-        use std::sync::Mutex;
-        static ENV_GUARD: Mutex<()> = Mutex::new(());
-        let _g = ENV_GUARD.lock().unwrap();
-
-        let prior = std::env::var("CRONMANAGER_OFFLINE").ok();
-        for v in ["true", "TRUE", "1", "yes", "on", "On"] {
-            std::env::set_var("CRONMANAGER_OFFLINE", v);
-            assert!(ExecutorBundle::offline_from_env(), "{v} should be truthy");
+        for v in ["true", "TRUE", "1", "yes", "on", "On", " true "] {
+            assert!(
+                ExecutorBundle::parse_offline(Some(v)),
+                "{v:?} should be truthy"
+            );
         }
         for v in ["false", "0", "no", "off", "", "banana"] {
-            std::env::set_var("CRONMANAGER_OFFLINE", v);
-            assert!(!ExecutorBundle::offline_from_env(), "{v} should be falsy");
+            assert!(
+                !ExecutorBundle::parse_offline(Some(v)),
+                "{v:?} should be falsy"
+            );
         }
-        // Restore the pre-test value.
-        match prior {
-            Some(v) => std::env::set_var("CRONMANAGER_OFFLINE", v),
-            None => std::env::remove_var("CRONMANAGER_OFFLINE"),
-        }
+        assert!(
+            !ExecutorBundle::parse_offline(None),
+            "unset should be falsy"
+        );
     }
 }
